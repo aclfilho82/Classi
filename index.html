@@ -25,10 +25,10 @@ input[type=file]{position:absolute;left:-9999px}.btns{display:flex;gap:12px;flex
 <body>
 <div class="wrap">
 <h1>Conversor de PDF - Conferência Carga Horária</h1>
-<p>Use somente o <b>PDF</b> do relatório <b>CONFERENCIA CARGA HORARIA PROFESSOR (POR CURSO)</b>. O Excel será gerado no padrão do arquivo <b>Modelo.xlsx</b>: abas <b>Detalhado</b>, <b>Resumo Professores</b>, <b>Resumo Cursos</b> e <b>Informações</b>.</p>
-<div class="warn"><b>Correção aplicada:</b> este conversor não usa o arquivo “Conferencia...” como modelo. Ele lê o PDF inteiro, linha por linha, monta o Excel no padrão do <b>Modelo.xlsx</b> e no Resumo Cursos conta professor uma única vez por curso, inclui a coluna <b>Quantidade de Disciplina</b> e calcula <b>quantidade, percentual individual, valor e C.H.</b> de Especialistas, Mestres e Doutores.</div>
-<div id="drop" class="drop"><h2>Clique aqui para anexar o PDF</h2><small>ou arraste o arquivo PDF para esta área</small><input id="pdfInput" type="file" accept="application/pdf,.pdf" /></div>
-<div class="btns"><button class="btn" id="selectBtn">Selecionar PDF</button><button class="btn green" id="downloadBtn" disabled>Baixar Excel no Modelo</button></div>
+<p>Use o <b>PDF</b> do relatório <b>CONFERENCIA CARGA HORARIA PROFESSOR (POR CURSO)</b> ou uma planilha <b>Excel</b> com as colunas equivalentes. O Excel será gerado no padrão do arquivo <b>Modelo.xlsx</b>: abas <b>Detalhado</b>, <b>Resumo Professores</b>, <b>Resumo Cursos</b> e <b>Informações</b>.</p>
+<div class="warn"><b>Correção aplicada:</b> este conversor lê PDF ou Excel, monta o arquivo no padrão do <b>Modelo.xlsx</b> e no Resumo Cursos conta professor uma única vez por curso, inclui a coluna <b>Quantidade de Disciplina</b> e calcula <b>quantidade, percentual individual, valor e C.H.</b> de Especialistas, Mestres e Doutores.</div>
+<div id="drop" class="drop"><h2>Clique aqui para anexar o PDF ou Excel</h2><small>Arquivos aceitos: PDF, XLSX ou XLS</small><input id="pdfInput" type="file" accept="application/pdf,.pdf,.xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" /></div>
+<div class="btns"><button class="btn" id="selectBtn">Selecionar PDF ou Excel</button><button class="btn green" id="downloadBtn" disabled>Baixar Excel no Modelo</button></div>
 <div class="progress"><div id="bar" class="bar"></div></div>
 <div class="cards"><div class="card"><b id="paginas">0</b>Páginas lidas</div><div class="card"><b id="linhas">0</b>Linhas extraídas</div><div class="card"><b id="cursos">0</b>Cursos</div><div class="card"><b id="professores">0</b>Professores</div></div>
 <h3>Status</h3><div id="status" class="status">Aguardando PDF...</div>
@@ -389,7 +389,6 @@ function makeWorkbook(){
   ];
   const wsCur=XLSX.utils.json_to_sheet([...cursoRows,...geralRows],{header:ch});
   wsCur['!cols']=ch.map((h,i)=>({wch:i===0?28:(h.length>24?24:18)}));
-  const simInfo=addCostSimulator(wsCur,cursoRows,geralRows);
   styleSheet(wsCur);
   if(wsCur['!ref']){
     const qtdTit=TITULACOES_DETALHADAS.length;
@@ -408,14 +407,158 @@ function makeWorkbook(){
     formatColumns(wsCur,[afterTit+1],NUMBER_FORMAT); // C.H. Total
     formatColumns(wsCur,Array.from({length:qtdTit},(_,i)=>vhStart+i),ACCOUNTING_FORMAT);
   }
-  styleCostSimulator(wsCur,simInfo); XLSX.utils.book_append_sheet(wb,wsCur,'Resumo Cursos');
+  XLSX.utils.book_append_sheet(wb,wsCur,'Resumo Cursos');
+  const wsSim=makeSimulatorSheet(cursoRows); XLSX.utils.book_append_sheet(wb,wsSim,'Simulador');
 
-  const info=[['Arquivo de origem',currentFileName],['Data do relatório no PDF',reportDate||'Não identificada'],['Total de linhas extraídas',extractedRows.length],['Total de cursos',new Set(extractedRows.map(r=>r.Curso)).size],['Total de combinações curso/professor',profRows.length],['Observação','A aba Detalhado contém os lançamentos linha a linha extraídos do PDF. As abas de resumo consolidam automaticamente por professor e curso. O Resumo Cursos e o simulador usam as titulações exatas encontradas na coluna Função: PROFESSOR (A) ESPECIALISTA, PROFESSOR (A) ESPECIALISTA I, PROFESSOR (A) MESTRE, PROFESSOR (A) MESTRE I, PROFESSOR (A) DOUTOR e PROFESSOR (A) DOUTOR I.']];
+  const info=[['Arquivo de origem',currentFileName],['Data do relatório no PDF',reportDate||'Não identificada'],['Total de linhas extraídas',extractedRows.length],['Total de cursos',new Set(extractedRows.map(r=>r.Curso)).size],['Total de combinações curso/professor',profRows.length],['Observação','A aba Detalhado contém os lançamentos linha a linha extraídos do PDF ou Excel. As abas de resumo consolidam automaticamente por professor e curso. O Resumo Cursos e o simulador usam as titulações exatas encontradas na coluna Função: PROFESSOR (A) ESPECIALISTA, PROFESSOR (A) ESPECIALISTA I, PROFESSOR (A) MESTRE, PROFESSOR (A) MESTRE I, PROFESSOR (A) DOUTOR e PROFESSOR (A) DOUTOR I.']];
   const wsInfo=XLSX.utils.aoa_to_sheet(info); wsInfo['!cols']=[{wch:34},{wch:120}]; styleSheet(wsInfo); XLSX.utils.book_append_sheet(wb,wsInfo,'Informações');
   return wb;
 }
+function findHeaderRow(sheetData){
+  for(let i=0;i<Math.min(sheetData.length,40);i++){
+    const row=(sheetData[i]||[]).map(v=>normTextKey(v));
+    const joined=row.join(' ');
+    if((joined.includes('PROFESSOR')||joined.includes('DOCENTE')) && (joined.includes('CURSO')||joined.includes('DISCIPLINA')||joined.includes('FUNCAO')||joined.includes('C H'))) return i;
+  }
+  return 0;
+}
+function mapExcelHeaders(headerRow){
+  const map={};
+  headerRow.forEach((h,idx)=>{
+    const k=normTextKey(h);
+    if(!k) return;
+    if(map.curso===undefined && /\bCURSO\b/.test(k)) map.curso=idx;
+    else if(map.codigo===undefined && /(CODIGO|COD|CHAPA|MATRICULA)/.test(k)) map.codigo=idx;
+    else if(map.professor===undefined && /(PROFESSOR|DOCENTE|NOME)/.test(k) && !/CURSO/.test(k)) map.professor=idx;
+    else if(map.funcao===undefined && /(FUNCAO|FUNÇÃO|TITULACAO|TITULACAO|CARGO)/.test(k)) map.funcao=idx;
+    else if(map.turma===undefined && /\bTURMA\b/.test(k)) map.turma=idx;
+    else if(map.disciplina===undefined && /(DISCIPLINA|UNIDADE CURRICULAR|COMPONENTE)/.test(k)) map.disciplina=idx;
+    else if(map.ch===undefined && /(C H|CH|CARGA HORARIA|CARGA HORARIA TOTAL|HORA)/.test(k) && !/(VALOR|R\$|PAGO)/.test(k)) map.ch=idx;
+    else if(map.valorHora===undefined && /(VALOR HORA|HORA AULA|VLR HORA|VAL HORA)/.test(k)) map.valorHora=idx;
+    else if(map.valorPago===undefined && /(VALOR PAGO|VALOR TOTAL|PAGO|TOTAL PAGO|REMUNERACAO)/.test(k)) map.valorPago=idx;
+    else if(map.dtini===undefined && /(DT INI|DATA INICIO|INICIO)/.test(k)) map.dtini=idx;
+    else if(map.dtfim===undefined && /(DT FIM|DATA FIM|FIM)/.test(k)) map.dtfim=idx;
+    else if(map.dtdem===undefined && /(DT DEM|DEMISSAO)/.test(k)) map.dtdem=idx;
+    else if(map.comp===undefined && /(COMP SAL|COMP)/.test(k)) map.comp=idx;
+  });
+  return map;
+}
+function excelDateToBR(v){
+  if(v===undefined||v===null||v==='') return '';
+  if(v instanceof Date && !isNaN(v)) return String(v.getDate()).padStart(2,'0')+'/'+String(v.getMonth()+1).padStart(2,'0')+'/'+v.getFullYear();
+  if(typeof v==='number' && v>20000 && v<60000){
+    const d=XLSX.SSF.parse_date_code(v); if(d) return String(d.d).padStart(2,'0')+'/'+String(d.m).padStart(2,'0')+'/'+d.y;
+  }
+  return clean(v);
+}
+function parseExcelWorkbook(workbook){
+  const rows=[];
+  let usedSheet='';
+  for(const sname of workbook.SheetNames){
+    const ws=workbook.Sheets[sname];
+    const data=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:''});
+    if(!data || data.length<2) continue;
+    const hidx=findHeaderRow(data);
+    const header=data[hidx]||[];
+    const map=mapExcelHeaders(header);
+    if(map.professor===undefined || map.disciplina===undefined) continue;
+    usedSheet=sname;
+    for(let r=hidx+1; r<data.length; r++){
+      const line=data[r]||[];
+      const professor=clean(line[map.professor]);
+      const disciplina=clean(line[map.disciplina]);
+      if(!professor || !disciplina || normTextKey(professor).includes('PROFESSOR')) continue;
+      const funcao=map.funcao!==undefined?clean(line[map.funcao]):'';
+      rows.push({
+        Página:1,
+        Curso:map.curso!==undefined?clean(line[map.curso]):clean(sname),
+        Código:map.codigo!==undefined?clean(line[map.codigo]):'',
+        Professor:professor,
+        Função:funcao,
+        Turma:map.turma!==undefined?clean(line[map.turma]):'',
+        Disciplina:disciplina,
+        'C.H.':map.ch!==undefined?line[map.ch]:'',
+        'Valor Hora':map.valorHora!==undefined?line[map.valorHora]:'',
+        'Valor Pago':map.valorPago!==undefined?line[map.valorPago]:'',
+        'DT.INI':map.dtini!==undefined?excelDateToBR(line[map.dtini]):'',
+        'DT.FIM':map.dtfim!==undefined?excelDateToBR(line[map.dtfim]):'',
+        'DT.DEM.':map.dtdem!==undefined?excelDateToBR(line[map.dtdem]):'',
+        'Comp Sal':map.comp!==undefined?clean(line[map.comp]):'S'
+      });
+    }
+    if(rows.length) break;
+  }
+  if(!rows.length) throw new Error('Não encontrei no Excel colunas suficientes. Precisa ter pelo menos Professor e Disciplina, e idealmente Curso, Função/Titulação, C.H., Valor Hora e Valor Pago.');
+  log('Planilha lida: '+usedSheet+' | linhas extraídas: '+rows.length);
+  return rows;
+}
+async function handleExcelFile(file){
+  currentFileName=file.name; extractedRows=[]; reportDate=''; el.status.textContent='Lendo Excel...'; el.download.disabled=true; setProgress(15);
+  const buf=await file.arrayBuffer();
+  const wb=XLSX.read(buf,{type:'array',cellDates:true});
+  extractedRows=parseExcelWorkbook(wb);
+  const seen=new Set(); extractedRows=extractedRows.filter(r=>{const k=JSON.stringify([r.Curso,r.Código,r.Professor,r.Turma,r.Disciplina,r['C.H.'],r['Valor Hora'],r['Valor Pago']]); if(seen.has(k))return false; seen.add(k); return true;});
+  el.paginas.textContent=wb.SheetNames.length; el.linhas.textContent=extractedRows.length; el.cursos.textContent=new Set(extractedRows.map(r=>normTextKey(r.Curso))).size; el.professores.textContent=new Set(extractedRows.map(r=>normProfessor(r.Professor))).size;
+  setProgress(100);
+  log(`Concluído. Total: ${extractedRows.length} linhas, ${new Set(extractedRows.map(r=>r.Curso)).size} cursos, ${new Set(extractedRows.map(r=>normProfessor(r.Professor))).size} professores únicos gerais.`);
+  auditAfterRead();
+  el.download.disabled=false;
+}
+function makeSimulatorSheet(cursoRows){
+  const ws=XLSX.utils.aoa_to_sheet([
+    ['SIMULADOR DE CUSTOS POR TITULAÇÃO EXATA'],
+    ['Ao abrir, o simulador fica igual ao cenário atual e a diferença fica zero. Altere Qtd. Simulada, C.H. Simulada ou Valor Hora Simulado para calcular o impacto financeiro.'],
+    ['Resumo Executivo','','','','','','','','','',''],
+    ['Custo Atual','','Custo Simulado','','Diferença R$','','Diferença %','','Economia','','Acréscimo'],
+    [{f:'SUM(I8:I10000)',t:'n'},'',{f:'SUM(K8:K10000)',t:'n'},'',{f:'C5-A5',t:'n'},'',{f:'IF(A5=0,0,E5/A5)',t:'n'},'',{f:'IF(E5<0,ABS(E5),0)',t:'n'},'',{f:'IF(E5>0,E5,0)',t:'n'}],
+    [],
+    ['Curso','Titulação exata','Qtd. Atual','Qtd. Simulada','C.H. Atual','C.H. Média/Professor','C.H. Simulada','Valor Hora Atual','Custo Atual','Valor Hora Simulado','Custo Simulado','Diferença R$','Diferença %']
+  ]);
+  const out=[];
+  for(const row of cursoRows){
+    for(const tit of TITULACOES_DETALHADAS){
+      const qtd=Number(row['Qtd. '+tit]||0);
+      const ch=Number(row['C.H. '+tit]||0);
+      const valor=Number(row['Valor '+tit]||0);
+      const vh=Number(row['Valor Hora '+tit]||0);
+      out.push([row.Curso,tit,qtd,qtd,ch,qtd>0?ch/qtd:0,null,vh,valor,vh,null,null,null]);
+    }
+  }
+  XLSX.utils.sheet_add_aoa(ws,out,{origin:{r:7,c:0}});
+  for(let i=0;i<out.length;i++){
+    const r=8+i;
+    ws[`G${r}`]={f:`D${r}*F${r}`,t:'n'};
+    ws[`K${r}`]={f:`IF(AND(D${r}=C${r},ABS(G${r}-E${r})<0.01,J${r}=H${r}),I${r},G${r}*J${r})`,t:'n'};
+    ws[`L${r}`]={f:`K${r}-I${r}`,t:'n'};
+    ws[`M${r}`]={f:`IF(I${r}=0,0,L${r}/I${r})`,t:'n'};
+  }
+  const totalRow=8+out.length;
+  XLSX.utils.sheet_add_aoa(ws,[['TOTAL','','','','','','','',{f:`SUM(I8:I${totalRow-1})`,t:'n'},'',{f:`SUM(K8:K${totalRow-1})`,t:'n'},{f:`SUM(L8:L${totalRow-1})`,t:'n'},{f:`IF(I${totalRow}=0,0,L${totalRow}/I${totalRow})`,t:'n'}]],{origin:{r:totalRow-1,c:0}});
+  ws['!cols']=[{wch:28},{wch:30},{wch:12},{wch:14},{wch:12},{wch:18},{wch:14},{wch:16},{wch:16},{wch:18},{wch:18},{wch:16},{wch:14}];
+  if(!ws['!merges']) ws['!merges']=[];
+  ws['!merges'].push({s:{r:0,c:0},e:{r:0,c:12}});
+  ws['!merges'].push({s:{r:1,c:0},e:{r:1,c:12}});
+  styleSheet(ws);
+  // estilos do simulador
+  for(const addr of ['A1','A2']) if(ws[addr]) ws[addr].s={font:{name:'Calibri',sz:addr==='A1'?16:10,bold:addr==='A1',italic:addr==='A2',color:{rgb:addr==='A1'?'FFFFFF':'7C2D12'}},fill:{fgColor:{rgb:addr==='A1'?'17365D':'FFF2CC'}},alignment:{horizontal:'center',vertical:'center',wrapText:true}};
+  for(let C=0;C<=12;C++){ const a=XLSX.utils.encode_cell({r:6,c:C}); if(ws[a]) ws[a].s={font:{name:'Calibri',sz:11,bold:true,color:{rgb:'FFFFFF'}},fill:{fgColor:{rgb:'1F4E78'}},alignment:{horizontal:'center',vertical:'center',wrapText:true},border:{top:{style:'thin',color:{rgb:'1F4E78'}},bottom:{style:'thin',color:{rgb:'1F4E78'}},left:{style:'thin',color:{rgb:'1F4E78'}},right:{style:'thin',color:{rgb:'1F4E78'}}}}; }
+  const ref=XLSX.utils.decode_range(ws['!ref']);
+  for(let R=7; R<=ref.e.r; R++){
+    for(const C of [3,6,9]){ const a=XLSX.utils.encode_cell({r:R,c:C}); if(ws[a]) ws[a].s={...ws[a].s,fill:{fgColor:{rgb:'E2F0D9'}},font:{name:'Calibri',sz:11,bold:true,color:{rgb:'1F2937'}}}; }
+    for(const C of [7,8,9,10,11]){ const a=XLSX.utils.encode_cell({r:R,c:C}); if(ws[a]) ws[a].z=ACCOUNTING_FORMAT; }
+    for(const C of [4,5,6]){ const a=XLSX.utils.encode_cell({r:R,c:C}); if(ws[a]) ws[a].z=NUMBER_FORMAT; }
+    const m=XLSX.utils.encode_cell({r:R,c:12}); if(ws[m]) ws[m].z='0.00%';
+  }
+  for(const a of ['A5','C5','E5','I5','K5']) if(ws[a]) ws[a].z=ACCOUNTING_FORMAT;
+  if(ws['G5']) ws['G5'].z='0.00%';
+  return ws;
+}
+
 async function handleFile(file){
-  if(!file||!file.name.toLowerCase().endsWith('.pdf')){alert('Anexe um arquivo PDF.');return;}
+  if(!file){alert('Anexe um arquivo PDF ou Excel.');return;}
+  const lower=file.name.toLowerCase();
+  if(lower.endsWith('.xlsx') || lower.endsWith('.xls')){ try{ await handleExcelFile(file); } catch(err){ log('ERRO: '+err.message); alert(err.message); } return; }
+  if(!lower.endsWith('.pdf')){alert('Anexe um arquivo PDF, XLSX ou XLS.');return;}
   currentFileName=file.name; extractedRows=[]; reportDate=''; el.status.textContent='Lendo PDF inteiro...'; el.download.disabled=true; setProgress(0);
   const buf=await file.arrayBuffer(); const pdf=await pdfjsLib.getDocument({data:buf}).promise; let course='';
   el.paginas.textContent=pdf.numPages;
